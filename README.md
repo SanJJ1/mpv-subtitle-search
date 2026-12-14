@@ -6,7 +6,7 @@ Press `/` to open a searchable list of all subtitle lines. Select one to jump di
 
 ![demo](demo.gif)
 
-> **Note**: Currently Windows-only. Linux/macOS support would require modifying the terminal spawning logic.
+> **Note**: Works on Windows and macOS. Linux isn't supported yet (the script doesn't know which terminal to open fzf in).
 
 ## Features
 
@@ -21,7 +21,7 @@ Press `/` to open a searchable list of all subtitle lines. Select one to jump di
 - [mpv](https://mpv.io/)
 - [fzf](https://github.com/junegunn/fzf) in your PATH
 - [ffmpeg](https://ffmpeg.org/) in your PATH (required for embedded subtitles)
-- Windows 10+ (uses `conhost` for terminal spawning)
+- Windows 10+ (opens fzf in `conhost`) or macOS with [Ghostty](https://ghostty.org/)
 
 ## Installation
 
@@ -65,7 +65,7 @@ Other language codes or naming conventions require renaming the file.
 
 ## Limitations
 
-- Windows-only (uses `conhost` for fzf)
+- No Linux support yet
 - Only English subtitle patterns are auto-detected for external files
 - For videos with multiple embedded subtitle tracks, only the first track is used
 - The `/` key may conflict with other mpv scripts
@@ -85,7 +85,7 @@ Other language codes or naming conventions require renaming the file.
 1. Looks for external subtitle files next to the video
 2. If none found, extracts embedded subtitles using ffmpeg
 3. Parses the subtitle file and deduplicates YouTube-style rolling captions
-4. Opens fzf in a conhost window with all subtitle lines
+4. Opens fzf in a new terminal window (conhost on Windows, Ghostty on macOS) with all subtitle lines
 5. On selection, seeks mpv to that timestamp
 
 ## License

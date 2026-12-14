@@ -2,8 +2,25 @@
 -- Press / to activate
 
 local utils = require("mp.utils")
+local msg = require("mp.msg")
 
 math.randomseed(os.time())
+
+local IS_WINDOWS = package.config:sub(1, 1) == "\\"
+local TEMP_DIR = os.getenv("TEMP") or os.getenv("TMPDIR") or "/tmp"
+
+local function temp_path(name)
+    return TEMP_DIR:gsub("[/\\]$", "") .. (IS_WINDOWS and "\\" or "/") .. name .. os.time()
+end
+
+-- Image-based subtitle formats. These render fine in mpv but hold no text,
+-- so they can't be converted to vtt or searched without OCR.
+local BITMAP_SUB_CODECS = {
+    hdmv_pgs_subtitle = true,
+    dvd_subtitle = true,
+    dvb_subtitle = true,
+    xsub = true,
+}
 
 -- Cache for parsed subtitles
 local cache = {
@@ -63,12 +80,26 @@ local function find_external_subtitle()
     return nil
 end
 
+-- Count embedded subtitle tracks by kind, so we can say *why* a search failed
+local function count_embedded_subs()
+    local text, bitmap = 0, 0
+    for _, track in ipairs(mp.get_property_native("track-list") or {}) do
+        if track.type == "sub" and not track.external then
+            if BITMAP_SUB_CODECS[track.codec] then
+                bitmap = bitmap + 1
+            else
+                text = text + 1
+            end
+        end
+    end
+    return text, bitmap
+end
+
 local function extract_embedded_subtitle()
     local path = mp.get_property("path")
     if not path then return nil end
 
-    local temp_dir = os.getenv("TEMP") or "C:\\Temp"
-    local temp_vtt = temp_dir .. "\\mpv_embedded_subs_" .. os.time() .. ".vtt"
+    local temp_vtt = temp_path("mpv_embedded_subs_") .. ".vtt"
 
     -- Try to extract first subtitle track with ffmpeg
     local result = mp.command_native({
@@ -85,6 +116,9 @@ local function extract_embedded_subtitle()
             return temp_vtt, true  -- second return indicates temp file
         end
     end
+
+    os.remove(temp_vtt)
+    msg.warn("ffmpeg subtitle extraction failed: " .. (result.stderr or "no output"))
     return nil
 end
 
@@ -107,7 +141,7 @@ local function parse_vtt(filepath)
 
         if start_time then
             if current_time and #current_text > 0 then
-                local text = table.concat(current_text, " "):gsub("<[^>]+>", ""):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+                local text = table.concat(current_text, " "):gsub("<[^>]+>", ""):gsub("\\[hN]", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
                 if #text > 0 then
                     table.insert(entries, {time = current_time, text = text})
                 end
@@ -120,7 +154,7 @@ local function parse_vtt(filepath)
     end
 
     if current_time and #current_text > 0 then
-        local text = table.concat(current_text, " "):gsub("<[^>]+>", ""):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+        local text = table.concat(current_text, " "):gsub("<[^>]+>", ""):gsub("\\[hN]", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
         if #text > 0 then
             table.insert(entries, {time = current_time, text = text})
         end
@@ -180,12 +214,26 @@ local function search_subtitles()
 
         -- If no external file, try extracting embedded subtitles
         if not sub_file then
+            local text_subs, bitmap_subs = count_embedded_subs()
+
+            if text_subs == 0 then
+                if bitmap_subs > 0 then
+                    mp.osd_message(
+                        string.format(
+                            "Can't search: %d bitmap subtitle track(s) (PGS/VobSub), no text.\nOCR them or drop a .srt next to the video.",
+                            bitmap_subs), 5)
+                else
+                    mp.osd_message("No subtitles found: no subtitle tracks in the file,\nand no .srt/.vtt next to it.", 5)
+                end
+                return
+            end
+
             mp.osd_message("Extracting embedded subtitles...", 1)
             sub_file, is_temp = extract_embedded_subtitle()
         end
 
         if not sub_file then
-            mp.osd_message("No subtitles found", 2)
+            mp.osd_message("Subtitle extraction failed (ffmpeg). See mpv console for details.", 4)
             return
         end
 
@@ -197,7 +245,7 @@ local function search_subtitles()
         end
 
         if #entries == 0 then
-            mp.osd_message("No subtitles parsed", 2)
+            mp.osd_message("Subtitle file found but no lines could be parsed from it", 4)
             return
         end
 
@@ -213,12 +261,10 @@ local function search_subtitles()
     local current_pos = mp.get_property_number("time-pos") or 0
     local initial_index = find_closest_index(entries, current_pos)
 
-    local temp_dir = os.getenv("TEMP") or "C:\\Temp"
-    local timestamp = os.time()
-    local subs_file = temp_dir .. "\\mpv_subs_" .. timestamp .. ".txt"
-    local result_file = temp_dir .. "\\mpv_result_" .. timestamp .. ".txt"
-    local batch_file = temp_dir .. "\\mpv_fzf_" .. timestamp .. ".bat"
-    local done_file = temp_dir .. "\\mpv_done_" .. timestamp .. ".txt"
+    local subs_file = temp_path("mpv_subs_") .. ".txt"
+    local result_file = temp_path("mpv_result_") .. ".txt"
+    local batch_file = temp_path("mpv_fzf_") .. (IS_WINDOWS and ".bat" or ".sh")
+    local done_file = temp_path("mpv_done_") .. ".txt"
     local port = 20000 + math.random(0, 40000)
 
     -- Write subtitle entries
@@ -238,16 +284,25 @@ local function search_subtitles()
         mp.osd_message("Failed to create batch file", 2)
         return
     end
-    bf:write('@echo off\n')
-    bf:write('type "' .. subs_file .. '" | fzf --layout=reverse --prompt="Search: " --listen=localhost:' .. port .. ' --bind "load:pos(' .. initial_index .. ')" > "' .. result_file .. '" 2>nul\n')
-    bf:write('echo done > "' .. done_file .. '"\n')
-    bf:write('exit /b 0\n')
+    local fzf_cmd = 'fzf --layout=reverse --prompt="Search: " --listen=localhost:' .. port .. ' --bind "load:pos(' .. initial_index .. ')" < "' .. subs_file .. '" > "' .. result_file .. '"'
+    if IS_WINDOWS then
+        bf:write('@echo off\n' .. fzf_cmd .. ' 2>nul\necho done > "' .. done_file .. '"\nexit /b 0\n')
+    else
+        -- Ghostty doesn't run a login shell for -e, so Homebrew's bin may be missing from PATH
+        bf:write('export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"\n' .. fzf_cmd .. ' 2>/dev/null\necho done > "' .. done_file .. '"\n')
+    end
     bf:close()
 
     fzf_active = true
 
-    -- Launch fzf asynchronously (start returns immediately)
-    os.execute('start "" conhost cmd /c "' .. batch_file .. '"')
+    -- Launch fzf in its own terminal window; both launchers return immediately
+    if IS_WINDOWS then
+        os.execute('start "" conhost cmd /c "' .. batch_file .. '"')
+    else
+        mp.command_native({name = "subprocess", playback_only = false, args = {
+            "open", "-na", "Ghostty", "--args", "--quit-after-last-window-closed=true",
+            "-e", "/bin/sh", batch_file}})
+    end
 
     -- Timer: sync cursor position and detect when fzf exits
     local last_idx = initial_index
@@ -301,7 +356,7 @@ local function search_subtitles()
                 last_idx = idx
                 mp.command_native_async({
                     name = "subprocess",
-                    args = {"curl.exe", "-s", "--connect-timeout", "1", "-X", "POST", "http://localhost:" .. port, "-d", "pos(" .. idx .. ")"},
+                    args = {IS_WINDOWS and "curl.exe" or "curl", "-s", "--connect-timeout", "1", "-X", "POST", "http://localhost:" .. port, "-d", "pos(" .. idx .. ")"},
                     capture_stdout = true,
                     capture_stderr = true,
                 }, function() end)
